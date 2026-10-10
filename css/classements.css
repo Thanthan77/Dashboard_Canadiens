@@ -10,8 +10,9 @@
 .classement-table th,
 .classement-table td {
     border: 1px solid #ccc;
-    padding: 12px;
+    padding: 6px;
     text-align: center;
+    font-size: 0.95em;
 }
 
 .classement-table thead {
