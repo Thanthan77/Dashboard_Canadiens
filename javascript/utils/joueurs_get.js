@@ -1,10 +1,40 @@
+const ROSTER_CACHE_KEY = "mtl_roster_cache_v1";
+const ROSTER_TTL_MS = 12 * 60 * 60 * 1000; // 12 heures
+
 async function getJson(url) {
   try {
     const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     return await response.json();
   } catch (e) {
     console.error("Erreur fetch :", e);
     return null;
+  }
+}
+
+function readRosterCache(allowExpired = false) {
+  try {
+    const raw = localStorage.getItem(ROSTER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.data)) return null;
+    const isFresh = Date.now() - parsed.timestamp < ROSTER_TTL_MS;
+    return isFresh || allowExpired ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveRosterCache(joueurs) {
+  try {
+    localStorage.setItem(
+      ROSTER_CACHE_KEY,
+      JSON.stringify({ timestamp: Date.now(), data: joueurs })
+    );
+  } catch (e) {
+    console.warn("Impossible de sauvegarder le cache :", e);
   }
 }
 
@@ -15,7 +45,7 @@ async function getInfosJoueur(id) {
 
   id = Number(id);
 
-  // Calcul de la saison actuelle 
+  // Calcul de la saison actuelle
   const now = new Date();
   const annee = now.getFullYear();
   const mois = now.getMonth() + 1;
@@ -24,9 +54,11 @@ async function getInfosJoueur(id) {
   const saisonId = Number(`${saisonDebut}${saisonFin}`);
 
   // Infos joueur
-  const infoUrl = `https://api-web.nhle.com/v1/player/${id}/landing`;
   const proxy = "https://proxy12.ethanqc-chea.workers.dev/?url=";
-  const infoData = await getJson(proxy+infoUrl);
+  const infoUrl = encodeURIComponent(
+    `https://api-web.nhle.com/v1/player/${id}/landing`
+  );
+  const infoData = await getJson(proxy + infoUrl);
 
   if (!infoData) {
     return { error: "Joueur introuvable" };
@@ -39,7 +71,7 @@ async function getInfosJoueur(id) {
   const headshot = infoData.headshot ?? "";
   const pays = infoData.birthCountry ?? "";
 
-  //Stats joueur
+  // Stats joueur
   const type = position === "G" ? "goalie" : "skater";
   const statsUrl = `https://api.nhle.com/stats/rest/en/${type}/summary?cayenneExp=playerId=${id}`;
   const statsData = await getJson(statsUrl);
@@ -52,7 +84,7 @@ async function getInfosJoueur(id) {
     }
   }
 
-  //Stats communes
+  // Stats communes
   const buts = ligne?.goals ?? null;
   const passes = ligne?.assists ?? null;
   const points = ligne?.points ?? null;
@@ -103,28 +135,40 @@ async function getInfosJoueur(id) {
   };
 }
 
-// RÉCUPÉRATION DU ROSTER
-export async function getJoueursCanadiens() {
-  const saisonId = getCurrentSeasonId();
+// RÉCUPÉRATION DU ROSTER (avec cache TTL + fallback)
+export async function getJoueursCanadiens({ forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const cached = readRosterCache(false);
+    if (cached) return cached;
+  }
 
-  // Roster saisonnel (fonctionne vraiment)
+  const saisonId = getCurrentSeasonId();
   const proxy = "https://proxy12.ethanqc-chea.workers.dev/?url=";
-  const rosterUrl = `https://api-web.nhle.com/v1/roster/MTL/${saisonId}`;
+  const rosterUrl = encodeURIComponent(
+    `https://api-web.nhle.com/v1/roster/MTL/${saisonId}`
+  );
   const rosterData = await getJson(proxy + rosterUrl);
 
   if (!rosterData) {
+    const stale = readRosterCache(true);
+    if (stale) return stale;
     console.error("Roster introuvable");
     return [];
   }
 
   const groupes = ["forwards", "defensemen", "goalies"];
-  const joueurs = [];
+  const ids = groupes.flatMap((groupe) =>
+    (rosterData[groupe] ?? []).map((j) => j.id)
+  );
 
-  for (const groupe of groupes) {
-    for (const joueur of rosterData[groupe] ?? []) {
-      const info = await getInfosJoueur(joueur.id);
-      if (!info.error) joueurs.push(info);
-    }
+  const results = await Promise.all(ids.map((id) => getInfosJoueur(id)));
+  const joueurs = results.filter((info) => info && !info.error);
+
+  if (joueurs.length > 0) {
+    saveRosterCache(joueurs);
+  } else {
+    const stale = readRosterCache(true);
+    if (stale) return stale;
   }
 
   return joueurs;

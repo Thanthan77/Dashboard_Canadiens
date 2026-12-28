@@ -1,7 +1,12 @@
+const SCHEDULE_CACHE_KEY = "mtl_schedule_cache_v1";
+const SCHEDULE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 async function getJson(url) {
   try {
     const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     return await response.json();
   } catch (e) {
     console.error("Erreur fetch :", e);
@@ -9,7 +14,31 @@ async function getJson(url) {
   }
 }
 
-export async function getMatchsCanadiens() {
+function readScheduleCache(seasonId, allowExpired = false) {
+  try {
+    const raw = localStorage.getItem(SCHEDULE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.seasonId !== seasonId || !parsed?.data) return null;
+    const isFresh = Date.now() - parsed.timestamp < SCHEDULE_TTL_MS;
+    return isFresh || allowExpired ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveScheduleCache(seasonId, data) {
+  try {
+    localStorage.setItem(
+      SCHEDULE_CACHE_KEY,
+      JSON.stringify({ timestamp: Date.now(), seasonId, data })
+    );
+  } catch (e) {
+    console.warn("Impossible de sauvegarder le cache calendrier :", e);
+  }
+}
+
+export async function getMatchsCanadiens({ forceRefresh = false } = {}) {
   const team = "MTL";
 
   const now = new Date();
@@ -20,16 +49,26 @@ export async function getMatchsCanadiens() {
   const seasonEnd = seasonStart + 1;
   const seasonId = `${seasonStart}${seasonEnd}`;
 
+  if (!forceRefresh) {
+    const cached = readScheduleCache(seasonId, false);
+    if (cached) return cached;
+  }
+
   const proxy = "https://proxy12.ethanqc-chea.workers.dev/?url=";
-  const url = `${proxy}https://api-web.nhle.com/v1/club-schedule-season/${team}/${seasonId}`;
+  const targetUrl = encodeURIComponent(
+    `https://api-web.nhle.com/v1/club-schedule-season/${team}/${seasonId}`
+  );
+  const url = `${proxy}${targetUrl}`;
   const data = await getJson(url);
 
   if (!data?.games) {
+    const stale = readScheduleCache(seasonId, true);
+    if (stale) return stale;
     return { error: "Données introuvables pour les Canadiens" };
   }
 
   const frenchMonths = {
-    "09": "Septembre",   // ← AJOUT
+    "09": "Septembre",
     "10": "Octobre",
     "11": "Novembre",
     "12": "Décembre",
@@ -41,9 +80,9 @@ export async function getMatchsCanadiens() {
     "06": "Juin",
   };
 
-  const result = { 
+  const result = {
     matchs_par_mois: {},
-    futurs_par_mois: {}   // ← AJOUT
+    futurs_par_mois: {},
   };
 
   let totalMatches = 0;
@@ -63,23 +102,22 @@ export async function getMatchsCanadiens() {
 
     const isHome = home === team;
 
-    //  FUTURS MATCHS
+    // FUTURS MATCHS
     if (state === "FUT") {
+      const localDate = new Date(match.startTimeUTC);
+      const options = {
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "America/Montreal",
+      };
+      const heureLocale = localDate.toLocaleTimeString("fr-CA", options);
 
-    // Convertir l'heure UTC en heure locale Montréal
-        const localDate = new Date(match.startTimeUTC);
-        const options = {
-             hour: "2-digit",
-             minute: "2-digit",
-             timeZone: "America/Montreal"
-        };
-        const heureLocale = localDate.toLocaleTimeString("fr-CA", options);
       const formattedFuture = {
         Date: date,
         Heure: heureLocale,
         Adversaire: isHome ? away : home,
         Domicile: isHome,
-        Etat: "FUTURE"
+        Etat: "FUTURE",
       };
 
       if (!result.futurs_par_mois[monthName]) {
@@ -90,7 +128,7 @@ export async function getMatchsCanadiens() {
       continue;
     }
 
-    //  MATCHS TERMINÉS
+    // MATCHS TERMINÉS
     const isFinished =
       state === "FINAL" ||
       (state === "OFF" && scoreHome != null && scoreAway != null);
@@ -98,8 +136,12 @@ export async function getMatchsCanadiens() {
     if (!isFinished) continue;
 
     const resultat = isHome
-      ? scoreHome > scoreAway ? "Victoire" : "Défaite"
-      : scoreAway > scoreHome ? "Victoire" : "Défaite";
+      ? scoreHome > scoreAway
+        ? "Victoire"
+        : "Défaite"
+      : scoreAway > scoreHome
+        ? "Victoire"
+        : "Défaite";
 
     const formatted = {
       Date: date,
@@ -123,5 +165,6 @@ export async function getMatchsCanadiens() {
   result.total_mois = Object.keys(result.matchs_par_mois).length;
   result.total_matchs = totalMatches;
 
+  saveScheduleCache(seasonId, result);
   return result;
 }

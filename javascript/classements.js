@@ -1,6 +1,12 @@
+const CACHE_KEY = "nhl_standings_cache_v1";
+const TTL_MS = 15 * 60 * 1000; // 15 minutes
+
 async function getJson(url) {
   try {
     const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     return await response.json();
   } catch (e) {
     console.error("Erreur fetch :", e);
@@ -8,40 +14,81 @@ async function getJson(url) {
   }
 }
 
-async function getClassementNHL() {
-  const proxy = "https://proxy12.ethanqc-chea.workers.dev/?url=";
-  const api = "https://api-web.nhle.com/v1/standings/now";
+function readCache(allowExpired = false) {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const isFresh = Date.now() - parsed.timestamp < TTL_MS;
+    if (isFresh || allowExpired) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
 
+async function getClassementNHL({ forceRefresh = false } = {}) {
+  const cachedFresh = !forceRefresh ? readCache(false) : null;
+  if (cachedFresh) {
+    return { disponible: true, standings: cachedFresh.standings, fromCache: true };
+  }
+
+  const proxy = "https://proxy12.ethanqc-chea.workers.dev/?url=";
+  const api = encodeURIComponent("https://api-web.nhle.com/v1/standings/now");
   const data = await getJson(proxy + api);
 
-  if (!data || !data.standings || data.standings.length === 0) {
+  if (!data || !Array.isArray(data.standings) || data.standings.length === 0) {
+    const cachedStale = readCache(true);
+    if (cachedStale) {
+      return {
+        disponible: true,
+        standings: cachedStale.standings,
+        fromCache: true,
+        stale: true,
+      };
+    }
     console.error("Impossible de charger le classement NHL");
     return { disponible: false, standings: [] };
   }
 
-  // Classement disponible
-  return {
-    disponible: true,
-    standings: data.standings.map((team, index) => ({
-      rang: index + 1,
-      equipe: team.teamName.default,
-      mj: team.gamesPlayed,
-      v: team.wins,
-      d: team.losses,
-      dp: team.otLosses,
-      pts: team.points,
-    }))
-  };
+  const standings = data.standings.map((team, index) => ({
+    rang: index + 1,
+    equipe: team.teamName.default,
+    mj: team.gamesPlayed,
+    v: team.wins,
+    d: team.losses,
+    dp: team.otLosses,
+    pts: team.points,
+  }));
+
+  try {
+    localStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({ timestamp: Date.now(), standings })
+    );
+  } catch (e) {
+    console.warn("Impossible de sauvegarder le cache :", e);
+  }
+
+  return { disponible: true, standings, fromCache: false };
 }
 
-
 document.addEventListener("DOMContentLoaded", async () => {
-  const classement = await getClassementNHL();
   const tbody = document.getElementById("classement-body");
   const titre = document.getElementById("titre-saison");
 
-  const saison = getCurrentSeasonText();
-  titre.textContent = `Classement LNH – Saison ${saison}`;
+  if (!tbody) {
+    console.error("Élément #classement-body introuvable dans le HTML");
+    return;
+  }
+
+  const saison =
+    typeof getCurrentSeasonText === "function" ? getCurrentSeasonText() : "";
+  if (titre && saison) {
+    titre.textContent = `Classement LNH – Saison ${saison}`;
+  }
+
+  const classement = await getClassementNHL();
 
   if (!classement.disponible) {
     tbody.innerHTML = `
@@ -53,7 +100,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     `;
     return;
   }
-  
+
   tbody.innerHTML = "";
 
   classement.standings.forEach((team) => {
@@ -78,4 +125,3 @@ document.addEventListener("DOMContentLoaded", async () => {
     tbody.appendChild(row);
   });
 });
-

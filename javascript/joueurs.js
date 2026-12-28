@@ -1,14 +1,15 @@
 import { getJoueursCanadiens } from "./utils/joueurs_get.js";
+
 document.addEventListener("DOMContentLoaded", () => {
   const container = document.getElementById("joueurs");
 
   loadAndDisplayPlayers();
 
-  async function loadAndDisplayPlayers() {
+  async function loadAndDisplayPlayers({ forceRefresh = false } = {}) {
     showLoading();
 
     try {
-      const joueurs = await getJoueursCanadiens();
+      const joueurs = await getJoueursCanadiens({ forceRefresh });
 
       if (!Array.isArray(joueurs)) {
         throw new Error("Structure de données invalide");
@@ -43,9 +44,11 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="numero">#${numero}</div>
       `;
 
-      card.addEventListener("click", () => {
-        window.location.href = `statistiqueJoueur.html?id=${id}`;
-      });
+      if (id !== undefined && id !== null && id !== "") {
+        card.addEventListener("click", () => {
+          window.location.href = `statistiqueJoueur.html?id=${encodeURIComponent(id)}`;
+        });
+      }
 
       container.appendChild(card);
     });
@@ -70,9 +73,16 @@ document.addEventListener("DOMContentLoaded", () => {
         <div class="message-content">
           <h3>${type === "error" ? "Erreur" : "Information"}</h3>
           <p>${message}</p>
-          ${type === "error" ? '<button onclick="location.reload()" class="retry-btn">Réessayer</button>' : ""}
+          ${type === "error" ? '<button type="button" class="retry-btn">Réessayer</button>' : ""}
         </div>
       </div>
     `;
+
+    const retryBtn = container.querySelector(".retry-btn");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => {
+        loadAndDisplayPlayers({ forceRefresh: true });
+      });
+    }
   }
 });
